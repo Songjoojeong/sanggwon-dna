@@ -1,0 +1,9 @@
+{
+  "model": "HistGradientBoosting(sklearn)",
+  "n_splits": 3,
+  "mae_mean": 0.011763997258095007,
+  "auc_mean": 0.8247161397225029,
+  "risk_threshold": 0.0431621413068657,
+  "top10pct_lift": 1.807030041009935,
+  "morans_i": 0.5296700185410347
+}
