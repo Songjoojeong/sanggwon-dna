@@ -34,11 +34,13 @@ FEATURE_KO = {
 
 
 def build_payload(row: pd.Series, factors: list[dict]) -> dict:
+    basis = sorted({f.get("basis", "unknown") for f in factors}) or ["none"]
     return {
         "grid_id": row["grid_id"],
         "industry": config.INDUSTRY_KO.get(row["industry"], row["industry"]),
         "risk_score": round(float(row["risk_score"]), 4),
         "suitability": round(float(row.get("suitability", float("nan"))), 1),
+        "factor_basis": ", ".join(basis),
         "top_factors": [
             {
                 "factor": FEATURE_KO.get(f["feature"], f["feature"]),
@@ -54,7 +56,9 @@ def build_payload(row: pd.Series, factors: list[dict]) -> dict:
 def build_prompt(payload: dict) -> str:
     return f"""당신은 상권 리스크 분석 결과를 금융기관 여신 담당자와 예비창업자에게 설명하는 애널리스트입니다.
 
-아래 JSON은 특정 격자(500m)×업종의 폐업 위험 예측 결과와 SHAP 상위 기여 요인입니다.
+아래 JSON은 특정 격자(500m)×업종의 폐업 위험 예측 결과와 상위 요인입니다.
+factor_basis 가 "shap" 이면 이 격자 고유의 SHAP 기여도이고, "global_..." 이면 모델 전체의 전역 중요도
+순서이므로 이 격자에 대한 인과·기여 설명으로 표현하지 마세요.
 
 {json.dumps(payload, ensure_ascii=False, indent=2)}
 

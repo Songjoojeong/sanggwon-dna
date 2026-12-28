@@ -64,7 +64,7 @@ def main(demo: bool = True) -> None:
     mapviz.top_rankings(scored)
 
     worst = scored.sort_values("risk_score", ascending=False).iloc[0]
-    factors = model.local_factors(m, worst)
+    factors = model.local_factors(m, worst, importance=imp)
     payload = llm_briefing.build_payload(worst, factors)
     print(llm_briefing.generate(payload))
 

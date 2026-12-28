@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import pickle
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -130,8 +131,13 @@ def explain(model, panel: pd.DataFrame,
 
 def local_factors(model, row: pd.Series,
                   features: list[str] | None = None,
-                  top_n: int = 3) -> list[dict]:
-    """단일 격자×업종의 위험 기여 상위 요인 (LLM 브리핑 입력용)."""
+                  top_n: int = 3,
+                  importance: pd.DataFrame | None = None) -> list[dict]:
+    """단일 격자×업종의 위험 기여 상위 요인 (LLM 브리핑 입력용).
+
+    importance : explain() 결과. SHAP 미설치 시 이 전역 중요도 순서로 요인을 고른다.
+    반환 dict 의 "basis" 는 요인 선정 근거("shap" / "global_importance").
+    """
     features = features or config.FEATURES
     X = row[features].to_frame().T.astype(float)
     if HAS_SHAP:
@@ -140,12 +146,20 @@ def local_factors(model, row: pd.Series,
         order = np.argsort(-np.abs(sv))[:top_n]
         return [
             {"feature": features[i], "value": float(X.iloc[0, i]),
-             "contribution": float(sv[i])}
+             "contribution": float(sv[i]), "basis": "shap"}
             for i in order
         ]
-    # SHAP 미설치 시: 전역 중요도 상위 피처의 z-score 근사
-    return [{"feature": f, "value": float(X.iloc[0][f]), "contribution": None}
-            for f in features[:top_n]]
+    # SHAP 미설치 시: 이 격자 고유의 기여도가 아니라 전역 중요도 상위 피처를 사용.
+    # (이전 코드는 config.FEATURES 앞 3개를 그대로 반환해 실제 중요도와 무관했음)
+    if importance is None:
+        warnings.warn("SHAP 미설치이고 importance 가 없어 국소 요인을 산출하지 않습니다. "
+                      "model.explain() 결과를 importance= 로 넘기세요.")
+        return []
+    method = importance.attrs.get("method", "importance")
+    ranked = [f for f in importance["feature"] if f in features][:top_n]
+    return [{"feature": f, "value": float(X.iloc[0][f]), "contribution": None,
+             "basis": f"global_{method}"}
+            for f in ranked]
 
 
 def save_model(model, metrics: dict, name: str = "risk_model") -> None:

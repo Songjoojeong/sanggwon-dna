@@ -162,7 +162,10 @@ def add_spatial_lag_demo(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
         lag_long = pd.concat(lag_frames, names=["industry"]).rename(f"lag_{col}")
         lag_long = lag_long.reset_index()
         out = out.merge(lag_long, on=["industry", "row", "col"], how="left")
-        out[f"lag_{col}"] = out[f"lag_{col}"].fillna(out[col])
+        # 이웃이 없는 격자: 자기 값으로 채우면 lag_closure_rate 가 타깃 그대로가 되어
+        # 라벨 누수가 생기므로, 업종 평균으로 채운다.
+        out[f"lag_{col}"] = out[f"lag_{col}"].fillna(
+            out.groupby("industry")[col].transform("mean"))
     return out
 
 
