@@ -30,15 +30,29 @@ except ImportError:  # 데모/간이 경로
 # ──────────────────────────────────────────────────────
 # 간이 경로 (위경도 근사 격자)
 # ──────────────────────────────────────────────────────
+def _grid_id(rows: pd.Series, cols: pd.Series) -> pd.Series:
+    """row/col 정수 → 'G000_000' 형식 ID (행 단위 apply 시 float 변환 오류 방지)."""
+    return ("G" + rows.astype(int).astype(str).str.zfill(3)
+            + "_" + cols.astype(int).astype(str).str.zfill(3))
+
+
 def assign_grid_simple(df: pd.DataFrame,
                        lat_col: str = "lat",
-                       lon_col: str = "lon") -> pd.DataFrame:
-    """위경도 등간격 비닝으로 약 500m 격자 ID 부여 (geopandas 불필요)."""
+                       lon_col: str = "lon",
+                       origin: tuple[float, float] | None = None) -> pd.DataFrame:
+    """위경도 등간격 비닝으로 약 500m 격자 ID 부여 (geopandas 불필요).
+
+    origin : (lat0, lon0). 여러 데이터셋(점포·임대료·인구)을 같은 격자에 올리려면
+             반드시 같은 origin 을 넘겨야 한다. None 이면 이 df 의 최솟값을 사용.
+    """
     out = df.copy()
-    lat0, lon0 = out[lat_col].min(), out[lon_col].min()
-    out["row"] = ((out[lat_col] - lat0) / config.DEG_LAT_500M).astype(int)
-    out["col"] = ((out[lon_col] - lon0) / config.DEG_LON_500M).astype(int)
-    out["grid_id"] = out.apply(lambda r: f"G{r.row:03d}_{r.col:03d}", axis=1)
+    if origin is None:
+        lat0, lon0 = out[lat_col].min(), out[lon_col].min()
+    else:
+        lat0, lon0 = origin
+    out["row"] = np.floor((out[lat_col] - lat0) / config.DEG_LAT_500M).astype(int)
+    out["col"] = np.floor((out[lon_col] - lon0) / config.DEG_LON_500M).astype(int)
+    out["grid_id"] = _grid_id(out["row"], out["col"])
     return out
 
 
@@ -48,8 +62,12 @@ def assign_grid_simple(df: pd.DataFrame,
 def to_grid_gdf(points_df: pd.DataFrame,
                 lat_col: str = "lat",
                 lon_col: str = "lon",
-                grid_size: int = config.GRID_SIZE_M):
-    """포인트 데이터를 EPSG:5179 로 변환 후 정사각 격자에 공간조인.
+                grid_size: int = config.GRID_SIZE_M,
+                origin: tuple[float, float] | None = None):
+    """포인트 데이터를 EPSG:5179 로 변환 후 정사각 격자에 배정.
+
+    origin : (minx, miny) — EPSG:5179 좌표의 격자 원점. 여러 데이터셋을 같은 격자에
+             올리려면 같은 origin 을 넘겨야 한다. None 이면 이 데이터의 total_bounds 사용.
 
     Returns
     -------
@@ -64,21 +82,26 @@ def to_grid_gdf(points_df: pd.DataFrame,
         crs="EPSG:4326",
     ).to_crs(config.TARGET_CRS)
 
-    minx, miny, maxx, maxy = gdf.total_bounds
-    xs = np.arange(minx, maxx + grid_size, grid_size)
-    ys = np.arange(miny, maxy + grid_size, grid_size)
-    cells, ids, rows, cols = [], [], [], []
-    for i, y in enumerate(ys[:-1]):
-        for j, x in enumerate(xs[:-1]):
-            cells.append(box(x, y, x + grid_size, y + grid_size))
-            ids.append(f"G{i:03d}_{j:03d}")
-            rows.append(i)
-            cols.append(j)
+    if origin is None:
+        minx, miny = gdf.total_bounds[:2]
+    else:
+        minx, miny = origin
+    # 등간격 정사각 격자이므로 floor 인덱싱 = 공간조인과 동치.
+    # (sjoin predicate="within" 은 격자선 위의 점 — 최소 좌표 점 포함 — 을 떨어뜨린다)
+    joined = gdf.copy()
+    joined["row"] = np.floor((gdf.geometry.y - miny) / grid_size).astype(int)
+    joined["col"] = np.floor((gdf.geometry.x - minx) / grid_size).astype(int)
+    joined["grid_id"] = _grid_id(joined["row"], joined["col"])
+
+    cells_rc = joined[["row", "col"]].drop_duplicates().sort_values(["row", "col"])
     grid = gpd.GeoDataFrame(
-        {"grid_id": ids, "row": rows, "col": cols},
-        geometry=cells, crs=config.TARGET_CRS,
+        {"grid_id": _grid_id(cells_rc["row"], cells_rc["col"]).to_numpy(),
+         "row": cells_rc["row"].to_numpy(), "col": cells_rc["col"].to_numpy()},
+        geometry=[box(minx + c * grid_size, miny + r * grid_size,
+                      minx + (c + 1) * grid_size, miny + (r + 1) * grid_size)
+                  for r, c in zip(cells_rc["row"], cells_rc["col"])],
+        crs=config.TARGET_CRS,
     )
-    joined = gpd.sjoin(gdf, grid, how="left", predicate="within")
     return joined, grid
 
 
@@ -109,11 +132,13 @@ def build_features(stores: pd.DataFrame,
     본 함수는 핵심 집계 로직의 골격이며, 실제 데이터의 컬럼명에 맞춰
     앞단에서 표준화(rename)한 뒤 호출한다.
     """
-    # 1) 격자 부여
+    # 1) 격자 부여 — 점포 데이터 범위로 원점을 정하고, 임대료·인구도 같은 원점 사용
     if HAS_GEO:
         stores_g, grid = to_grid_gdf(stores)
+        origin = (stores_g.geometry.x.min(), stores_g.geometry.y.min())
     else:
-        stores_g = assign_grid_simple(stores)
+        origin = (stores["lat"].min(), stores["lon"].min())
+        stores_g = assign_grid_simple(stores, origin=origin)
         grid = None
 
     # 2) 격자×업종 점포 집계 → 경쟁·혼합도
@@ -147,7 +172,8 @@ def build_features(stores: pd.DataFrame,
     # 4) 임대료·인구 결합 (격자 평균)
     for src, cols in [(rent, ["rent_level", "price_change"]),
                       (pop, ["floating_pop", "resident_pop"])]:
-        src_g = assign_grid_simple(src) if not HAS_GEO else to_grid_gdf(src)[0]
+        src_g = (assign_grid_simple(src, origin=origin) if not HAS_GEO
+                 else to_grid_gdf(src, origin=origin)[0])
         m = src_g.groupby("grid_id")[cols].mean().reset_index()
         panel = panel.merge(m, on="grid_id", how="left")
 

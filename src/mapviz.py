@@ -70,7 +70,7 @@ def risk_heatmap_png(scored: pd.DataFrame, industry: str,
     if value_col == "suitability":
         im.set_cmap("RdYlGn")
     ax.set_title(f"{ko} — 격자 {title} 지도", fontsize=13, fontweight="bold")
-    ax.set_xlabel("격자 열 (동→서)"); ax.set_ylabel("격자 행 (남→북)")
+    ax.set_xlabel("격자 열 (서→동)"); ax.set_ylabel("격자 행 (남→북)")
     cbar = fig.colorbar(im, ax=ax, shrink=0.85)
     cbar.set_label(title)
     fname = fname or f"{value_col}_{industry}.png"
